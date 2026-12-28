@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Nova Assistant</title>
+<style>
+  *{box-sizing:border-box}
+  body{margin:0;background:#07060a;color:#ffe3b0;font-family:system-ui,sans-serif;display:flex;flex-direction:column;align-items:center;min-height:100vh;padding:16px;gap:12px}
+  h1{margin:0;letter-spacing:.5em;font-weight:300;color:#ffb347}
+  #status{font-size:13px;opacity:.7}
+  canvas{width:min(70vh,100%);aspect-ratio:1;touch-action:none}
+  #log{width:min(640px,100%);max-height:25vh;overflow:auto}
+  #log p{margin:4px 0;padding:8px 12px;border-left:2px solid #ff9d2e;background:#ffffff08;white-space:pre-wrap}
+  form{display:flex;gap:8px;width:min(640px,100%)}
+  input,button{font:inherit;color:inherit;background:#15101a;border:1px solid #ff9d2e66;border-radius:8px;padding:10px 14px}
+  input{flex:1;min-width:0}
+  button{cursor:pointer}
+  body.pyramid h1,body.pyramid #log,body.pyramid #status,body.pyramid form{display:none}
+  body.pyramid{background:#000;justify-content:center}
+  body.pyramid canvas{width:min(100vw - 32px,100vh - 32px)}
+</style>
+</head>
+<body>
+<h1>NOVA</h1>
+<div id="status">connecting</div>
+<canvas id="holo" width="900" height="900" aria-label="Nova hologram"></canvas>
+<div id="log" aria-live="polite"></div>
+<form id="form">
+  <input id="text" placeholder="Type a command, e.g. open Safari" maxlength="500" autocomplete="off" aria-label="Command">
+  <button>Send</button>
+  <button type="button" id="mode">Hologram mode</button>
+</form>
+<script>
+const canvas = document.getElementById('holo'), ctx = canvas.getContext('2d');
+const orb = document.createElement('canvas'); orb.width = orb.height = 400;
+const o = orb.getContext('2d');
+const points = Array.from({length: 700}, (_, i) => {
+  const y = 1 - 2 * (i + .5) / 700, r = Math.sqrt(1 - y * y), a = i * 2.39996;
+  return [Math.cos(a) * r, y, Math.sin(a) * r];
+});
+let energy = 0, pyramid = false;
+
+function drawOrb(t) {
+  o.clearRect(0, 0, 400, 400);
+  const spin = t / 3000, size = 130 + energy * 25 * Math.sin(t / 90);
+  for (const [x, y, z] of points) {
+    const rx = x * Math.cos(spin) - z * Math.sin(spin), rz = x * Math.sin(spin) + z * Math.cos(spin);
+    const s = 1 + rz * .25;
+    o.fillStyle = `rgba(255,${150 + rz * 60},50,${.3 + (rz + 1) * .35})`;
+    o.fillRect(200 + rx * size * s, 200 + y * size * s, 2.4 * s, 2.4 * s);
+  }
+  o.strokeStyle = '#ffb34788'; o.lineWidth = 1.5;
+  for (let i = 0; i < 3; i++) {
+    o.beginPath();
+    o.ellipse(200, 200, 180, 40 + i * 12, spin * (i + 1) * .6 + i, 0, 5.2);
+    o.stroke();
+  }
+}
+
+function frame(t) {
+  drawOrb(t);
+  ctx.clearRect(0, 0, 900, 900);
+  if (pyramid) {            // four views for a clear plastic pyramid
+    for (let i = 0; i < 4; i++) {
+      ctx.save(); ctx.translate(450, 450); ctx.rotate(i * Math.PI / 2);
+      ctx.drawImage(orb, -150, -450, 300, 300); ctx.restore();
+    }
+  } else ctx.drawImage(orb, 0, 0, 900, 900);
+  energy *= .985;
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+
+const log = document.getElementById('log'), statusEl = document.getElementById('status');
+const seen = new Set();
+let demo = false;
+function show(e) {
+  if (seen.has(e.id)) return;
+  seen.add(e.id); energy = 1;
+  const p = document.createElement('p');
+  p.textContent = `You: ${e.you}\nNova: ${e.nova}`;
+  log.append(p); log.scrollTop = log.scrollHeight;
+}
+async function poll() {
+  try {
+    const r = await fetch('/api/state');
+    if (!r.ok) throw new Error();
+    const data = await r.json();
+    statusEl.textContent = 'Mic: ' + data.mic;
+    data.history.forEach(show);
+    setTimeout(poll, 800);
+  } catch {
+    if (!['localhost', '127.0.0.1'].includes(location.hostname)) {
+      demo = true; statusEl.textContent = 'Demo mode: replies are simulated';
+    } else { statusEl.textContent = 'Backend offline'; setTimeout(poll, 2000); }
+  }
+}
+poll();
+
+document.getElementById('form').onsubmit = async ev => {
+  ev.preventDefault();
+  const input = document.getElementById('text'), text = input.value.trim();
+  if (!text) return;
+  input.value = ''; energy = 1;
+  if (demo) return show({id: Date.now(), you: text, nova: `(Demo) On your own Mac I would handle "${text}".`});
+  try {
+    const r = await fetch('/api/command', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({text})});
+    if (!r.ok) throw new Error();
+    show(await r.json());
+  } catch { statusEl.textContent = 'Command failed. Is the backend running?'; }
+};
+function setMode(on) { pyramid = on; document.body.classList.toggle('pyramid', on); }
+document.getElementById('mode').onclick = () => setMode(true);
+canvas.onclick = () => pyramid && setMode(false);
+</script>
+</body>
+</html>
