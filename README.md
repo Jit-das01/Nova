@@ -27,7 +27,6 @@ Say **"Nova"**, wait for "Yes?", then speak.
 | Open apps | Yes | Yes |
 | Alarms and timers | Both | Timers |
 | Calendar | Today's events | Today's events |
-| Screen control | Optional | No |
 | AI chat | No | Local model through Ollama |
 
 Android understands time and date questions in English, Hindi and Bengali. Other commands are English.
@@ -54,7 +53,6 @@ For AI chat: `ollama pull llama3.2:3b`. For phone access: `zsh connect-phone.sh`
 ## Privacy and safety
 
 - The wake word is detected on the device. Android's speech service may process the command that follows.
-- Screen control is off until you enable it. It can tap and type in other apps, and anyone near your phone who says "Nova" could use it. Turn it off when you don't need it.
 - Voice is not a security check. These are early test builds, so use them at your own risk.
 
 ## Roadmap

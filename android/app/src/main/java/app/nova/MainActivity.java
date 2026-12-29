@@ -34,8 +34,6 @@ public class MainActivity extends Activity {
         button(page, "Stop Nova", () -> stopService(new Intent(this, NovaService.class)));
         button(page, "Allow opening apps (needed once)", () ->
                 startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + getPackageName()))));
-        button(page, "Allow screen control (optional)", () ->
-                startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
         setContentView(page);
         requestPermissions(new String[] {Manifest.permission.RECORD_AUDIO, Manifest.permission.CALL_PHONE,
                 Manifest.permission.READ_CONTACTS, Manifest.permission.READ_CALENDAR, "android.permission.POST_NOTIFICATIONS"}, 1);

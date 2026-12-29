@@ -205,12 +205,9 @@ public class NovaService extends Service {
                     if (digits.length() == 11 && digits.startsWith("0")) digits = digits.substring(1);
                     if (digits.length() == 10) digits = "91" + digits; // Indian number saved without code
                     open(new Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/" + digits + "?text=" + Uri.encode(c[2])))
-                            .setPackage("com.whatsapp"), "Your message is ready. Say Nova, send.");
+                            .setPackage("com.whatsapp"), "Your message is ready. Press send.");
                     break;
                 }
-                case "back": case "home": case "notifications": case "recents": case "scroll": case "tap": case "type":
-                    control(c[0], c[1]);
-                    break;
                 case "torch": {
                     android.hardware.camera2.CameraManager camera = getSystemService(android.hardware.camera2.CameraManager.class);
                     for (String id : camera.getCameraIdList()) {
@@ -271,23 +268,6 @@ public class NovaService extends Service {
         }
         if (best == null) reply("I could not find the app " + name);
         else open(pm.getLaunchIntentForPackage(best), "Opening " + name);
-    }
-
-    private void control(String action, String arg) {
-        NovaAccess access = NovaAccess.instance;
-        if (access == null) { reply("Turn on screen control in the Nova app first"); return; }
-        stopListening();
-        boolean done;
-        switch (action) {
-            case "back": done = access.performGlobalAction(NovaAccess.GLOBAL_ACTION_BACK); break;
-            case "home": done = access.performGlobalAction(NovaAccess.GLOBAL_ACTION_HOME); break;
-            case "notifications": done = access.performGlobalAction(NovaAccess.GLOBAL_ACTION_NOTIFICATIONS); break;
-            case "recents": done = access.performGlobalAction(NovaAccess.GLOBAL_ACTION_RECENTS); break;
-            case "scroll": done = access.scroll(arg.equals("down")); break;
-            case "type": done = access.type(arg); break;
-            default: done = access.tap(arg);
-        }
-        reply(done ? "Done" : "I could not do that on this screen");
     }
 
     /** Exact contact name only, so Nova never guesses who to call. */

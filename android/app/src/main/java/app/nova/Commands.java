@@ -10,14 +10,6 @@ final class Commands {
         String s = spoken.toLowerCase(Locale.ROOT).trim().replaceAll("[.?!,।]+$", "");
         s = s.replaceFirst("^(hey |hello |ok )?nova[, ]*", "").replaceFirst("^(please |can you |could you )+", "");
         Matcher m;
-        if (s.matches("(go )?back")) return r("back", "", "");
-        if (s.matches("(go )?(to )?home( screen)?")) return r("home", "", "");
-        if (s.matches("(show |open )?(my )?notifications")) return r("notifications", "", "");
-        if (s.matches("(show |open )?recent apps")) return r("recents", "", "");
-        if (s.matches("scroll (up|down)")) return r("scroll", s.substring(7), "");
-        if (s.equals("send") || s.equals("send it")) return r("tap", "send", "");
-        if ((m = match("(?:tap|click|press)(?: on)? (.+)", s)) != null) return r("tap", m.group(1), "");
-        if ((m = match("type (.+)", s)) != null) return r("type", m.group(1), "");
         if ((m = match("(?:turn )?(?:the )?(?:flashlight|torch) (on|off)", s)) != null) return r("torch", m.group(1), "");
         if ((m = match("turn (on|off) (?:the )?(?:flashlight|torch)", s)) != null) return r("torch", m.group(1), "");
         if (s.matches("volume (up|down)")) return r("volume", s.substring(7), "");
