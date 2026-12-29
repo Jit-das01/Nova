@@ -7,6 +7,9 @@ import subprocess
 import urllib.parse
 import urllib.request
 
+import basics
+import phone
+
 OLLAMA_URL = "http://127.0.0.1:11434/api/chat"
 MODEL = "llama3.2:3b"
 APPS = {"chrome": "Google Chrome", "vs code": "Visual Studio Code", "vscode": "Visual Studio Code"}
@@ -32,8 +35,9 @@ def parse(command):
         return ("volume", "+ 15" if cmd.endswith("up") else "- 15")
     if cmd in ("mute", "unmute"):
         return ("mute", "true" if cmd == "mute" else "false")
-    if cmd in ("time", "what time is it", "what is the time", "what s the time"):
-        return ("time", "")
+    if re.fullmatch(r"(?:(?:what|tell me)(?: s|s| is)? )?(?:(?:the|today s|todays|current) )*"
+                    r"(?:date and time|time and date|date|time|day)(?: is it| it is)?(?: right now| now| today)*", cmd):
+        return ("clock", "")
     if cmd in ("battery", "battery level", "how much battery is left"):
         return ("battery", "")
     return ("chat", command.strip())
@@ -62,6 +66,13 @@ def ask_ai(prompt):
 
 def execute(command):
     """Run one command and return Nova's reply."""
+    command = re.sub(r"^(?:(?:hello|hey|hi|ok|okay)[,!. ]+)?nova\b[,!. ]*", "", command.strip(), flags=re.I)
+    if not command:
+        return "Yes, I am listening"
+    if reply := phone.handle(command):
+        return reply
+    if reply := basics.handle(command):
+        return reply
     action, arg = parse(command)
     if action == "open":
         ok = run(["open", "-a", APPS.get(arg, arg)]).returncode == 0
@@ -75,8 +86,8 @@ def execute(command):
     if action == "mute":
         ok = run(["osascript", "-e", f"set volume output muted {arg}"]).returncode == 0
         return "Done" if ok else "I could not change the sound"
-    if action == "time":
-        return datetime.datetime.now().strftime("It is %I:%M %p")
+    if action == "clock":
+        return datetime.datetime.now().strftime("It is %I:%M %p on %A, %d %B %Y")
     if action == "battery":
         level = re.search(r"(\d+)%", run(["pmset", "-g", "batt"]).stdout)
         return f"Battery is at {level.group(1)} percent" if level else "I could not read the battery"

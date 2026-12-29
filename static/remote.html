@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Nova Remote</title>
+<style>
+  body{margin:0;min-height:100vh;background:#07060a;color:#ffe3b0;font-family:system-ui,sans-serif;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:20px;padding:16px;box-sizing:border-box}
+  h1{margin:0;letter-spacing:.5em;font-weight:300;color:#ffb347}
+  #talk{width:200px;height:200px;border-radius:50%;border:2px solid #ff9d2e;background:radial-gradient(#ffb34755,#15101a);color:inherit;font-size:22px}
+  #talk.on{box-shadow:0 0 50px #ff9d2e}
+  #reply{text-align:center;max-width:480px;white-space:pre-wrap}
+  form{display:flex;gap:8px;width:100%;max-width:480px}
+  input,form button{font:inherit;color:inherit;background:#15101a;border:1px solid #ff9d2e66;border-radius:8px;padding:12px}
+  input{flex:1;min-width:0}
+</style>
+</head>
+<body>
+<h1>NOVA</h1>
+<button id="talk">Tap to talk</button>
+<div id="reply" aria-live="polite">Ready</div>
+<form id="form"><input id="text" placeholder="Or type here" maxlength="500" aria-label="Command"><button>Send</button></form>
+<script>
+const $ = id => document.getElementById(id);
+let key = '';
+try {
+  key = new URLSearchParams(location.hash.slice(1)).get('key') || localStorage.getItem('novaKey') || '';
+  localStorage.setItem('novaKey', key);
+} catch {}
+
+async function send(text) {
+  $('reply').textContent = 'You: ' + text + '\n...';
+  try {
+    const r = await fetch('/api/command', {method: 'POST', headers: {'Content-Type': 'application/json', 'X-Nova-Key': key}, body: JSON.stringify({text})});
+    if (r.status === 401) { $('reply').textContent = 'Wrong key. Open the full link from your Mac again.'; return; }
+    if (!r.ok) throw new Error();
+    const {nova} = await r.json();
+    $('reply').textContent = 'You: ' + text + '\nNova: ' + nova;
+    speechSynthesis.speak(new SpeechSynthesisUtterance(nova));
+  } catch { $('reply').textContent = 'Cannot reach your Mac. Is it awake and running Nova?'; }
+}
+
+const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+$('talk').onclick = () => {
+  if (!Recognition) { $('reply').textContent = 'Use the keyboard mic in the box below.'; return; }
+  const rec = new Recognition();
+  rec.lang = 'en-IN';
+  rec.onresult = e => send(e.results[0][0].transcript);
+  rec.onerror = () => { $('reply').textContent = 'I did not catch that. Try again.'; };
+  rec.onend = () => $('talk').classList.remove('on');
+  speechSynthesis.cancel();
+  $('talk').classList.add('on');
+  rec.start();
+};
+$('form').onsubmit = e => {
+  e.preventDefault();
+  const text = $('text').value.trim();
+  $('text').value = '';
+  if (text) send(text);
+};
+</script>
+</body>
+</html>
