@@ -46,6 +46,7 @@ public class NovaService extends Service {
     private Runnable pending;      // action waiting for "yes"
     private Runnable afterSpeech;  // what to do when Nova stops talking
     private boolean loading;
+    private String[] draft;        // message waiting for its words: {kind, name}
 
     @Override
     public IBinder onBind(Intent intent) {
@@ -113,7 +114,7 @@ public class NovaService extends Service {
                 if (words == null || words.isEmpty()) { pending = null; waitForWakeWord(); }
                 else handle(words.get(0));
             }
-            @Override public void onError(int code) { pending = null; waitForWakeWord(); }
+            @Override public void onError(int code) { pending = null; draft = null; waitForWakeWord(); }
             @Override public void onReadyForSpeech(Bundle b) { }
             @Override public void onBeginningOfSpeech() { }
             @Override public void onRmsChanged(float v) { }
@@ -157,7 +158,19 @@ public class NovaService extends Service {
             else reply("Cancelled");
             return;
         }
-        String[] c = Commands.parse(spoken);
+        String[] c;
+        if (draft != null) {
+            c = new String[] {draft[0], draft[1], spoken};
+            draft = null;
+            if (spoken.equalsIgnoreCase("cancel")) { reply("Cancelled"); return; }
+        } else {
+            c = Commands.parse(spoken);
+        }
+        if ((c[0].equals("sms") || c[0].equals("whatsapp")) && c[2].isEmpty()) {
+            draft = new String[] {c[0], c[1]};
+            say("What should I say?", this::listenForCommand);
+            return;
+        }
         try {
             switch (c[0]) {
                 case "time": reply(new SimpleDateFormat("h:mm a", Locale.forLanguageTag(lang)).format(new Date())); break;
@@ -185,6 +198,44 @@ public class NovaService extends Service {
                             .putExtra(Intent.EXTRA_TEXT, c[2]), "Your email is ready. Press send.");
                     break;
                 }
+                case "whatsapp": {
+                    String number = lookup(Phone.CONTENT_URI, Phone.DISPLAY_NAME, Phone.NUMBER, c[1]);
+                    if (number == null) { reply("I could not find " + c[1]); break; }
+                    String digits = number.replaceAll("[^0-9]", "");
+                    if (digits.length() == 11 && digits.startsWith("0")) digits = digits.substring(1);
+                    if (digits.length() == 10) digits = "91" + digits; // Indian number saved without code
+                    open(new Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/" + digits + "?text=" + Uri.encode(c[2])))
+                            .setPackage("com.whatsapp"), "Your message is ready. Say Nova, send.");
+                    break;
+                }
+                case "back": case "home": case "notifications": case "recents": case "scroll": case "tap": case "type":
+                    control(c[0], c[1]);
+                    break;
+                case "torch": {
+                    android.hardware.camera2.CameraManager camera = getSystemService(android.hardware.camera2.CameraManager.class);
+                    for (String id : camera.getCameraIdList()) {
+                        if (Boolean.TRUE.equals(camera.getCameraCharacteristics(id)
+                                .get(android.hardware.camera2.CameraCharacteristics.FLASH_INFO_AVAILABLE))) {
+                            camera.setTorchMode(id, c[1].equals("on"));
+                            break;
+                        }
+                    }
+                    reply("Done");
+                    break;
+                }
+                case "volume":
+                    getSystemService(android.media.AudioManager.class).adjustStreamVolume(android.media.AudioManager.STREAM_MUSIC,
+                            c[1].equals("up") ? android.media.AudioManager.ADJUST_RAISE : android.media.AudioManager.ADJUST_LOWER,
+                            android.media.AudioManager.FLAG_SHOW_UI);
+                    reply("Done");
+                    break;
+                case "battery":
+                    reply("Battery is at " + getSystemService(android.os.BatteryManager.class)
+                            .getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY) + " percent");
+                    break;
+                case "search":
+                    open(new Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=" + Uri.encode(c[1]))), "Searching");
+                    break;
                 case "alarm":
                     open(new Intent(AlarmClock.ACTION_SET_ALARM).putExtra(AlarmClock.EXTRA_HOUR, Integer.parseInt(c[1]))
                             .putExtra(AlarmClock.EXTRA_MINUTES, Integer.parseInt(c[2])).putExtra(AlarmClock.EXTRA_SKIP_UI, true), "Setting your alarm");
@@ -211,13 +262,32 @@ public class NovaService extends Service {
     private void openApp(String name) {
         PackageManager pm = getPackageManager();
         Intent launchers = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
+        String wanted = name.toLowerCase(Locale.ROOT).replace(" ", "");
+        String best = null;
         for (ResolveInfo app : pm.queryIntentActivities(launchers, 0)) {
-            if (app.loadLabel(pm).toString().equalsIgnoreCase(name)) {
-                open(pm.getLaunchIntentForPackage(app.activityInfo.packageName), "Opening " + name);
-                return;
-            }
+            String label = app.loadLabel(pm).toString().toLowerCase(Locale.ROOT).replace(" ", "");
+            if (label.equals(wanted)) { best = app.activityInfo.packageName; break; }
+            if (best == null && wanted.length() > 2 && label.contains(wanted)) best = app.activityInfo.packageName;
         }
-        reply("I could not find the app " + name);
+        if (best == null) reply("I could not find the app " + name);
+        else open(pm.getLaunchIntentForPackage(best), "Opening " + name);
+    }
+
+    private void control(String action, String arg) {
+        NovaAccess access = NovaAccess.instance;
+        if (access == null) { reply("Turn on screen control in the Nova app first"); return; }
+        stopListening();
+        boolean done;
+        switch (action) {
+            case "back": done = access.performGlobalAction(NovaAccess.GLOBAL_ACTION_BACK); break;
+            case "home": done = access.performGlobalAction(NovaAccess.GLOBAL_ACTION_HOME); break;
+            case "notifications": done = access.performGlobalAction(NovaAccess.GLOBAL_ACTION_NOTIFICATIONS); break;
+            case "recents": done = access.performGlobalAction(NovaAccess.GLOBAL_ACTION_RECENTS); break;
+            case "scroll": done = access.scroll(arg.equals("down")); break;
+            case "type": done = access.type(arg); break;
+            default: done = access.tap(arg);
+        }
+        reply(done ? "Done" : "I could not do that on this screen");
     }
 
     /** Exact contact name only, so Nova never guesses who to call. */

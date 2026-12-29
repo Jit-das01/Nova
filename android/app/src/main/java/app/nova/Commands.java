@@ -10,6 +10,23 @@ final class Commands {
         String s = spoken.toLowerCase(Locale.ROOT).trim().replaceAll("[.?!,।]+$", "");
         s = s.replaceFirst("^(hey |hello |ok )?nova[, ]*", "").replaceFirst("^(please |can you |could you )+", "");
         Matcher m;
+        if (s.matches("(go )?back")) return r("back", "", "");
+        if (s.matches("(go )?(to )?home( screen)?")) return r("home", "", "");
+        if (s.matches("(show |open )?(my )?notifications")) return r("notifications", "", "");
+        if (s.matches("(show |open )?recent apps")) return r("recents", "", "");
+        if (s.matches("scroll (up|down)")) return r("scroll", s.substring(7), "");
+        if (s.equals("send") || s.equals("send it")) return r("tap", "send", "");
+        if ((m = match("(?:tap|click|press)(?: on)? (.+)", s)) != null) return r("tap", m.group(1), "");
+        if ((m = match("type (.+)", s)) != null) return r("type", m.group(1), "");
+        if ((m = match("(?:turn )?(?:the )?(?:flashlight|torch) (on|off)", s)) != null) return r("torch", m.group(1), "");
+        if ((m = match("turn (on|off) (?:the )?(?:flashlight|torch)", s)) != null) return r("torch", m.group(1), "");
+        if (s.matches("volume (up|down)")) return r("volume", s.substring(7), "");
+        if (s.matches(".*battery.*")) return r("battery", "", "");
+        if ((m = match("(?:search|google)(?: for)? (.+)", s)) != null) return r("search", m.group(1), "");
+        if ((m = match("(?:send (?:a )?)?whatsapp(?: message)?(?: to)? (.+?)(?: (?:saying|that) (.+))?", s)) != null)
+            return r("whatsapp", m.group(1), m.group(2) == null ? "" : m.group(2));
+        if ((m = match("(?:send (?:a )?message to|message|text|sms) (.+?)", s)) != null && !s.matches(".* (saying|that) .*"))
+            return r("sms", m.group(1), "");
         if ((m = match("(?:call|phone) (.+)", s)) != null) return r("call", m.group(1), "");
         if ((m = match("(?:send (?:a )?)?(?:message|text|sms)(?: to)? (.+?) (?:saying|that) (.+)", s)) != null) return r("sms", m.group(1), m.group(2));
         if ((m = match("(?:send (?:an? )?)?(?:e-?mail|mail)(?: to)? (.+?) (?:saying|that) (.+)", s)) != null) return r("mail", m.group(1), m.group(2));

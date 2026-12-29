@@ -1,1 +1,4 @@
-<resources><string name="app_name">Nova</string></resources>
+<resources>
+    <string name="app_name">Nova</string>
+    <string name="access_description">Lets Nova read the screen and tap, type and scroll when you ask by voice.</string>
+</resources>
