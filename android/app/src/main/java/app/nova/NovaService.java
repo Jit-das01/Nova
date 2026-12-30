@@ -51,6 +51,7 @@ public class NovaService extends Service {
     private SpeakerModel speaker;
     private VoiceMatch voice;
     private boolean enrolling;
+    private int silent;             // silent rounds since the last command
     private boolean offline;        // use the on-device recogniser if Google speech fails
     private boolean followUp;       // awake: no wake word needed
     private String[] draft;        // message waiting for its words: {kind, name}
@@ -62,7 +63,7 @@ public class NovaService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        if (intent != null && intent.getStringExtra("lang") != null) lang = intent.getStringExtra("lang");
+        lang = getSharedPreferences("nova", MODE_PRIVATE).getString("lang", "en-IN");
         NotificationManager manager = getSystemService(NotificationManager.class);
         manager.createNotificationChannel(new NotificationChannel("nova", "Nova", NotificationManager.IMPORTANCE_LOW));
         startForeground(1, new Notification.Builder(this, "nova").setContentTitle("Nova is listening")
@@ -80,6 +81,11 @@ public class NovaService extends Service {
             enrolling = true;
             voice = new VoiceMatch(this);
             if (model != null) say("Say Hello Nova five times, pausing after each.", this::waitForWakeWord);
+        }
+        if (intent != null && intent.getBooleanExtra("talk", false) && model != null) {
+            silent = 0;
+            stopListening();
+            listenForCommand();
         }
         if (model == null && !loading) {
             loading = true;
@@ -136,6 +142,7 @@ public class NovaService extends Service {
     private void waitForWakeWord() {
         stopListening();
         followUp = false;
+        silent = 0;
         try {
             wake = new Recognizer(model, 16000.0f, "[\"nova\", \"hey nova\", \"[unk]\"]");
             if (speaker != null) wake.setSpeakerModel(speaker);
@@ -184,7 +191,8 @@ public class NovaService extends Service {
             @Override public void onError(int code) {
                 if (current != recognizer) return;
                 if (code == SpeechRecognizer.ERROR_NO_MATCH || code == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
-                    note("I did not catch any words (code " + code + ")");
+                    if (++silent < 3) { listenForCommand(); return; }
+                    note("Going to sleep. Say Hello Nova.");
                     pending = null;
                     draft = null;
                     waitForWakeWord();
@@ -238,7 +246,8 @@ public class NovaService extends Service {
 
     private String greeting() {
         String name = getSharedPreferences("nova", MODE_PRIVATE).getString("name", "").trim();
-        return name.isEmpty() || Math.random() < 0.6 ? "Hello sir" : "Hello " + name;
+        String hello = t("Hello", "नमस्ते", "নমস্কার");
+        return name.isEmpty() || Math.random() < 0.6 ? hello + " " + t("sir", "सर", "স্যার") : hello + " " + name;
     }
 
     /** Shows what Nova heard and said, to make problems easy to see. */
@@ -273,34 +282,35 @@ public class NovaService extends Service {
 
     private void confirm(String question, Runnable action) {
         pending = action;
-        say(question + " Say yes or no.", this::listenForCommand);
+        say(question + t(" Say yes or no.", " हाँ या ना बोलिए।", " হ্যাঁ বা না বলুন।"), this::listenForCommand);
     }
 
     private void handle(String spoken) {
         if (pending != null) {
             Runnable action = pending;
             pending = null;
-            if (spoken.toLowerCase(Locale.ROOT).matches("(yes.*|हाँ.*|हां.*|হ্যাঁ.*)")) action.run();
-            else reply("Cancelled");
+            if (spoken.toLowerCase(Locale.ROOT).matches("(yes.*|haan.*|हाँ.*|हां.*|जी.*|হ্যাঁ.*|হ্যা.*)")) action.run();
+            else reply(cancelled());
             return;
         }
-        if (spoken.toLowerCase(Locale.ROOT).matches("(stop|stop listening|go to sleep|bye|goodbye|thank you|thanks)( nova)?")) {
+        if (spoken.toLowerCase(Locale.ROOT).matches("(stop|stop listening|go to sleep|bye|goodbye|thank you|thanks|बंद करो|धन्यवाद|रुको|থামো|ধন্যবাদ|বন্ধ করো)( nova)?")) {
             draft = null;
-            say("Okay", this::waitForWakeWord);
+            say(t("Okay", "ठीक है", "আচ্ছা"), this::waitForWakeWord);
             return;
         }
         note("Heard: " + spoken);
+        silent = 0;
         String[] c;
         if (draft != null) {
             c = new String[] {draft[0], draft[1], spoken};
             draft = null;
-            if (spoken.equalsIgnoreCase("cancel")) { reply("Cancelled"); return; }
+            if (spoken.matches("(?i)cancel|रद्द करो|बातिल|বাতিল করো|বাতিল|रद्द")) { reply(cancelled()); return; }
         } else {
             c = Commands.parse(spoken);
         }
         if ((c[0].equals("sms") || c[0].equals("whatsapp")) && c[2].isEmpty()) {
             draft = new String[] {c[0], c[1]};
-            say("What should I say?", this::listenForCommand);
+            say(t("What should I say?", "क्या लिखूँ?", "কী লিখব?"), this::listenForCommand);
             return;
         }
         try {
@@ -308,11 +318,17 @@ public class NovaService extends Service {
                 case "time": reply(new SimpleDateFormat("h:mm a", Locale.forLanguageTag(lang)).format(new Date())); break;
                 case "date": reply(new SimpleDateFormat("EEEE, d MMMM yyyy", Locale.forLanguageTag(lang)).format(new Date())); break;
                 case "call": {
-                    String number = lookup(Phone.CONTENT_URI, Phone.DISPLAY_NAME, Phone.NUMBER, c[1]);
-                    if (number == null) reply("I could not find " + c[1]);
-                    else confirm("Call " + c[1] + "?", () -> {
+                    String name = c[1];
+                    String number = lookup(Phone.CONTENT_URI, Phone.DISPLAY_NAME, Phone.NUMBER, name);
+                    if (number == null && !lang.startsWith("en") && android.os.Build.VERSION.SDK_INT >= 29) {
+                        name = latin(name);
+                        number = lookup(Phone.CONTENT_URI, Phone.DISPLAY_NAME, Phone.NUMBER, name);
+                    }
+                    final String dial = number, who = name;
+                    if (dial == null) reply(t("I could not find " + who, who + " नहीं मिला", who + " খুঁজে পাইনি"));
+                    else confirm(t("Call " + who + "?", who + " को कॉल करूँ?", who + "-কে কল করব?"), () -> {
                         if (checkSelfPermission(Manifest.permission.CALL_PHONE) != PackageManager.PERMISSION_GRANTED) { reply("Allow phone permission first"); return; }
-                        getSystemService(android.telecom.TelecomManager.class).placeCall(Uri.fromParts("tel", number, null), new Bundle());
+                        getSystemService(android.telecom.TelecomManager.class).placeCall(Uri.fromParts("tel", dial, null), new Bundle());
                         waitForWakeWord();
                     });
                     break;
@@ -349,18 +365,23 @@ public class NovaService extends Service {
                             break;
                         }
                     }
-                    reply("Done");
+                    reply(t("Done", "हो गया", "হয়ে গেছে"));
                     break;
                 }
                 case "volume":
                     getSystemService(android.media.AudioManager.class).adjustStreamVolume(android.media.AudioManager.STREAM_MUSIC,
                             c[1].equals("up") ? android.media.AudioManager.ADJUST_RAISE : android.media.AudioManager.ADJUST_LOWER,
                             android.media.AudioManager.FLAG_SHOW_UI);
-                    reply("Done");
+                    reply(t("Done", "हो गया", "হয়ে গেছে"));
                     break;
                 case "battery":
-                    reply("Battery is at " + getSystemService(android.os.BatteryManager.class)
-                            .getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY) + " percent");
+                    int level = getSystemService(android.os.BatteryManager.class)
+                            .getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY);
+                    reply(t("Battery is at " + level + " percent", "बैटरी " + level + " प्रतिशत है", "ব্যাটারি " + level + " শতাংশ"));
+                    break;
+                case "play":
+                    open(new Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/results?search_query=" + Uri.encode(c[1]))),
+                            "Here is " + c[1] + " on YouTube");
                     break;
                 case "search":
                     open(new Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=" + Uri.encode(c[1]))), "Searching");
@@ -376,19 +397,50 @@ public class NovaService extends Service {
                 case "compose":
                     askAi("Write a short email " + c[1] + ". Give only the email body.", true);
                     break;
-                case "alarm":
-                    open(new Intent(AlarmClock.ACTION_SET_ALARM).putExtra(AlarmClock.EXTRA_HOUR, Integer.parseInt(c[1]))
-                            .putExtra(AlarmClock.EXTRA_MINUTES, Integer.parseInt(c[2])).putExtra(AlarmClock.EXTRA_SKIP_UI, true), "Setting your alarm");
+                case "alarm": {
+                    String[] parts = c[2].split(" ", 2); // minutes, then an optional reminder note
+                    Intent alarm = new Intent(AlarmClock.ACTION_SET_ALARM).putExtra(AlarmClock.EXTRA_HOUR, Integer.parseInt(c[1]))
+                            .putExtra(AlarmClock.EXTRA_MINUTES, Integer.parseInt(parts[0])).putExtra(AlarmClock.EXTRA_SKIP_UI, true);
+                    if (parts.length > 1) alarm.putExtra(AlarmClock.EXTRA_MESSAGE, parts[1]);
+                    open(alarm, t("Setting your alarm", "अलार्म लगा रही हूँ", "অ্যালার্ম দিচ্ছি"));
                     break;
+                }
                 case "timer":
                     open(new Intent(AlarmClock.ACTION_SET_TIMER).putExtra(AlarmClock.EXTRA_LENGTH, Integer.parseInt(c[1]))
-                            .putExtra(AlarmClock.EXTRA_SKIP_UI, true), "Starting your timer");
+                            .putExtra(AlarmClock.EXTRA_SKIP_UI, true), t("Starting your timer", "टाइमर शुरू कर रही हूँ", "টাইমার চালু করছি"));
                     break;
                 case "calendar": reply(today()); break;
                 case "open": openApp(c[1]); break;
+                case "language": {
+                    lang = c[1];
+                    getSharedPreferences("nova", MODE_PRIVATE).edit().putString("lang", lang).apply();
+                    reply(t("Okay, I will speak English", "ठीक है, अब मैं हिंदी में बोलूँगी", "ঠিক আছে, এখন আমি বাংলায় বলব"));
+                    break;
+                }
+                case "weather": {
+                    String city = c[1].isEmpty() ? city() : c[1];
+                    boolean tomorrow = c[2].equals("tomorrow");
+                    fetch(() -> Info.weather(city, tomorrow, lang));
+                    break;
+                }
+                case "news": fetch(() -> Info.news(lang)); break;
+                case "routine": {
+                    Date now = new Date();
+                    Locale here = Locale.forLanguageTag(lang);
+                    String intro = t("Good morning. It is ", "सुप्रभात। अभी ", "শুভ সকাল। এখন ")
+                            + new SimpleDateFormat("h:mm a, EEEE d MMMM. ", here).format(now) + today() + " ";
+                    String city = city();
+                    fetch(() -> {
+                        StringBuilder brief = new StringBuilder(intro);
+                        try { brief.append(Info.weather(city, false, lang)).append(' '); } catch (Exception e) { brief.append("Weather is unavailable. "); }
+                        try { brief.append(Info.news(lang)); } catch (Exception e) { brief.append("News is unavailable."); }
+                        return brief.toString();
+                    });
+                    break;
+                }
                 default:
                     // After a follow-up, only answer things that sound like a request.
-                    if (!followUp || c[1].matches("(what|who|why|how|where|when|which|tell|explain|write|give|is|can|ask) .*"))
+                    if (!followUp || !lang.startsWith("en") || c[1].matches("(what|who|why|how|where|when|which|tell|explain|write|give|is|can|ask) .*"))
                         askAi(c[1], false);
                     else waitForWakeWord();
             }
@@ -398,25 +450,74 @@ public class NovaService extends Service {
     }
 
     private void open(Intent intent, String message) {
-        if (!android.provider.Settings.canDrawOverlays(this)) { reply("Open Nova and allow opening apps first"); return; }
-        startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
-        reply(message);
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        if (android.provider.Settings.canDrawOverlays(this)) {
+            startActivity(intent);
+            reply(message);
+            return;
+        }
+        // Android blocks opening from the background without that permission, so offer one tap.
+        NotificationManager manager = getSystemService(NotificationManager.class);
+        manager.createNotificationChannel(new NotificationChannel("open", "Nova actions", NotificationManager.IMPORTANCE_HIGH));
+        android.app.PendingIntent tap = android.app.PendingIntent.getActivity(this, 3, intent,
+                android.app.PendingIntent.FLAG_UPDATE_CURRENT | android.app.PendingIntent.FLAG_IMMUTABLE);
+        manager.notify(3, new Notification.Builder(this, "open").setContentTitle("Tap to continue").setContentText(message)
+                .setSmallIcon(android.R.drawable.ic_btn_speak_now).setContentIntent(tap).setAutoCancel(true).build());
+        reply("Tap the notification to continue");
     }
 
     private void askAi(String prompt, boolean asEmail) {
-        String key = getSharedPreferences("nova", MODE_PRIVATE).getString("key", "").trim();
-        if (key.isEmpty()) { reply("Add your AI key in the Nova app first"); return; }
         stopListening();
         new Thread(() -> {
             try {
-                String answer = Ai.ask(key, asEmail ? prompt : "Answer in under 60 words for speech. " + prompt);
+                String answer = Ai.ask(asEmail ? prompt : "Answer in under 60 words for speech, in " + t("English", "Hindi", "Bengali") + ". " + prompt);
                 main.post(() -> {
                     if (asEmail) open(new Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:")).putExtra(Intent.EXTRA_TEXT, answer),
                             "Your email is drafted. Check it and press send.");
                     else reply(answer);
                 });
             } catch (Exception e) {
-                main.post(() -> reply("I could not reach the AI. Check the internet and your key."));
+                String reason = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+                main.post(() -> {
+                    note("AI problem: " + reason);
+                    reply(t("I could not get an answer. " + reason, "जवाब नहीं मिल पाया", "উত্তর পাইনি"));
+                });
+            }
+        }).start();
+    }
+
+    private String t(String en, String hi, String bn) {
+        return Info.pick(lang, en, hi, bn);
+    }
+
+    private String cancelled() {
+        return t("Cancelled", "रद्द किया", "বাতিল করলাম");
+    }
+
+    private String city() {
+        String city = getSharedPreferences("nova", MODE_PRIVATE).getString("city", "").trim();
+        return city.isEmpty() ? "Kolkata" : city;
+    }
+
+    /** "रोहन" becomes "rohan", to match contacts saved in English. A call is always confirmed first. */
+    @android.annotation.TargetApi(29)
+    private static String latin(String name) {
+        return android.icu.text.Transliterator.getInstance("Any-Latin; Latin-ASCII").transliterate(name)
+                .replaceAll("(?<=[^aeiou ])a\\b", "");
+    }
+
+    /** Gets live information off the main thread, then speaks it. */
+    private void fetch(java.util.concurrent.Callable<String> source) {
+        stopListening();
+        new Thread(() -> {
+            try {
+                String text = source.call();
+                main.post(() -> reply(text));
+            } catch (Exception e) {
+                main.post(() -> {
+                    note("Live information problem: " + e.getMessage());
+                    reply(t("I could not get that right now", "अभी जानकारी नहीं मिल पाई", "এখন তথ্যটি পাইনি"));
+                });
             }
         }).start();
     }
@@ -433,8 +534,8 @@ public class NovaService extends Service {
         }
         if (wanted.equals("insta")) best = "com.instagram.android";
         if (best != null && pm.getLaunchIntentForPackage(best) == null) best = null;
-        if (best == null) reply("I could not find the app " + name);
-        else open(pm.getLaunchIntentForPackage(best), "Opening " + name);
+        if (best == null) reply(t("I could not find the app " + name, name + " ऐप नहीं मिला", name + " অ্যাপ পাইনি"));
+        else open(pm.getLaunchIntentForPackage(best), t("Opening " + name, name + " खोल रही हूँ", name + " খুলছি"));
     }
 
     /** Exact contact name only, so Nova never guesses who to call. */
@@ -457,7 +558,8 @@ public class NovaService extends Service {
                 null, null, CalendarContract.Instances.BEGIN)) {
             while (c != null && c.moveToNext()) events.append(c.getString(0)).append(". ");
         }
-        return events.length() == 0 ? "I found no events today" : "Today you have: " + events;
+        return events.length() == 0 ? t("I found no events today.", "आज कोई कार्यक्रम नहीं है।", "আজ কোনো অনুষ্ঠান নেই।")
+                : t("Today you have: ", "आज के कार्यक्रम: ", "আজকের অনুষ্ঠান: ") + events;
     }
 
     @Override

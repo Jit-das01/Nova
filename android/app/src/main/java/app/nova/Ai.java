@@ -6,34 +6,34 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.Scanner;
-import org.json.JSONArray;
 import org.json.JSONObject;
 
-/** Asks Google's Gemini API with the owner's own key. Call from a background thread. */
+/** Asks Nova's own backend, which holds the AI key. Call from a background thread. */
 final class Ai {
-    private static final String URL_TEXT =
-            "https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:generateContent";
+    private static final String BACKEND = "https://nova-static-umber.vercel.app/api/ask";
 
-    static String ask(String key, String prompt) throws Exception {
-        JSONObject body = new JSONObject().put("contents", new JSONArray().put(
-                new JSONObject().put("parts", new JSONArray().put(new JSONObject().put("text", prompt)))));
-        HttpURLConnection http = (HttpURLConnection) new URL(URL_TEXT).openConnection();
+    static String ask(String prompt) throws Exception {
+        HttpURLConnection http = (HttpURLConnection) new URL(BACKEND).openConnection();
         http.setConnectTimeout(15000);
         http.setReadTimeout(60000);
         http.setDoOutput(true);
         http.setRequestProperty("Content-Type", "application/json");
-        http.setRequestProperty("x-goog-api-key", key);
         try (OutputStream out = http.getOutputStream()) {
-            out.write(body.toString().getBytes(StandardCharsets.UTF_8));
+            out.write(new JSONObject().put("prompt", prompt).toString().getBytes(StandardCharsets.UTF_8));
         }
         int code = http.getResponseCode();
-        if (code != 200) throw new IllegalStateException("AI error " + code);
-        try (InputStream in = http.getInputStream(); Scanner text = new Scanner(in, "UTF-8").useDelimiter("\\A")) {
-            JSONArray parts = new JSONObject(text.next()).getJSONArray("candidates")
-                    .getJSONObject(0).getJSONObject("content").getJSONArray("parts");
-            StringBuilder answer = new StringBuilder();
-            for (int i = 0; i < parts.length(); i++) answer.append(parts.getJSONObject(i).optString("text"));
-            return answer.toString().replaceAll("[*#`]", "").trim();
+        InputStream stream = code == 200 ? http.getInputStream() : http.getErrorStream();
+        String body = "";
+        if (stream != null) {
+            try (Scanner text = new Scanner(stream, "UTF-8").useDelimiter("\\A")) {
+                if (text.hasNext()) body = text.next();
+            }
         }
+        if (code != 200) {
+            String reason = "server code " + code;
+            try { reason = new JSONObject(body).optString("error", reason); } catch (Exception ignored) { }
+            throw new IllegalStateException(reason);
+        }
+        return new JSONObject(body).getString("answer");
     }
 }

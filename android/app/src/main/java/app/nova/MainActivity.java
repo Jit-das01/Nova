@@ -11,7 +11,6 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
-import android.speech.SpeechRecognizer;
 import android.text.InputType;
 import android.view.Gravity;
 import android.widget.ArrayAdapter;
@@ -30,12 +29,14 @@ public class MainActivity extends Activity {
     private Spinner language;
     private TextView status, log;
 
+    private Button allow;
+
     private final Runnable refresh = new Runnable() {
         @Override public void run() {
-            status.setText(check("Microphone", granted(Manifest.permission.RECORD_AUDIO))
-                    + check("Opening apps", Settings.canDrawOverlays(MainActivity.this))
-                    + check("Google speech", SpeechRecognizer.isRecognitionAvailable(MainActivity.this)));
-            log.setText(getSharedPreferences("log", MODE_PRIVATE).getString("lines", "Nothing heard yet."));
+            boolean mic = granted(Manifest.permission.RECORD_AUDIO), over = Settings.canDrawOverlays(MainActivity.this);
+            status.setText(!mic ? "Allow the microphone to begin" : over ? "● Ready, hands free" : "● Ready. One tap needed to open apps");
+            allow.setVisibility(over ? android.view.View.GONE : android.view.View.VISIBLE);
+            log.setText(getSharedPreferences("log", MODE_PRIVATE).getString("lines", "Try: \"Hello Nova\", then \"What can you do?\""));
             main.postDelayed(this, 1000);
         }
     };
@@ -45,47 +46,61 @@ public class MainActivity extends Activity {
         super.onCreate(state);
         LinearLayout page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
-        page.setPadding(dp(20), dp(250), dp(20), dp(32));
+        page.setPadding(dp(20), 0, dp(20), dp(32));
 
         TextView title = text(page, "N O V A", 34, 0xFFFFFFFF);
         title.setGravity(Gravity.CENTER);
-        TextView hint = text(page, "Say \"Hello Nova\", wait for my greeting, then speak", 14, 0xFF9BE8FF);
-        hint.setGravity(Gravity.CENTER);
+        status = text(page, "", 14, 0xFF9BE8FF);
+        status.setGravity(Gravity.CENTER);
 
+        button(page, "🎙  Tap to talk, or say \"Hello Nova\"", () -> {
+            if (granted(Manifest.permission.RECORD_AUDIO)) startForegroundService(service().putExtra("talk", true));
+            else start();
+        });
         LinearLayout info = card(page);
-        status = text(info, "", 14, 0xFFEAE6FF);
-        text(info, "\nACTIVITY", 12, 0xFF22E4FF);
-        log = text(info, "", 14, 0xFFC9C3E8);
+        log = text(info, "", 15, 0xFFE4DFFF);
 
-        LinearLayout settingsCard = card(page);
+        allow = button(page, "Allow opening apps", () ->
+                startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + getPackageName()))));
+
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setVisibility(android.view.View.GONE);
+        button(page, "⚙  Settings", () -> panel.setVisibility(
+                panel.getVisibility() == android.view.View.GONE ? android.view.View.VISIBLE : android.view.View.GONE));
+        page.addView(panel);
+
+        LinearLayout settingsCard = card(panel);
         SharedPreferences settings = getSharedPreferences("nova", MODE_PRIVATE);
+        settings.edit().remove("key").apply(); // the key now lives on the server
         language = new Spinner(this);
         language.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, NAMES));
-        language.setSelection(getPreferences(MODE_PRIVATE).getInt("language", 0));
+        selectLanguage();
         settingsCard.addView(language);
         EditText name = field(settingsCard, "Your name", settings.getString("name", ""), InputType.TYPE_CLASS_TEXT);
-        EditText key = field(settingsCard, "Gemini API key (stays on this phone)", settings.getString("key", ""),
-                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        button(settingsCard, "Save and start", () -> {
-            settings.edit().putString("name", name.getText().toString().trim()).putString("key", key.getText().toString().trim()).apply();
+        EditText city = field(settingsCard, "City for weather (Kolkata)", settings.getString("city", ""), InputType.TYPE_CLASS_TEXT);
+        button(settingsCard, "Save", () -> {
+            settings.edit().putString("name", name.getText().toString().trim())
+                    .putString("city", city.getText().toString().trim())
+                    .putString("lang", TAGS[language.getSelectedItemPosition()]).apply();
             start();
         });
-
-        button(page, "Allow opening apps", () ->
-                startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + getPackageName()))));
-        button(page, "Teach Nova my voice", () -> startForegroundService(service().putExtra("enroll", true)));
-        button(page, "Turn off voice match", () -> {
+        button(panel, "Teach Nova my voice", () -> startForegroundService(service().putExtra("enroll", true)));
+        button(panel, "Turn off voice match", () -> {
             getSharedPreferences("voice", MODE_PRIVATE).edit().clear().apply();
             stopService(new Intent(this, NovaService.class));
             start();
         });
-        button(page, "Stop Nova", () -> stopService(new Intent(this, NovaService.class)));
+        button(panel, "Stop Nova", () -> stopService(new Intent(this, NovaService.class)));
 
         ScrollView scroll = new ScrollView(this);
         scroll.addView(page);
         FrameLayout root = new FrameLayout(this);
         root.addView(new GalaxyView(this));
-        root.addView(scroll);
+        FrameLayout.LayoutParams below = new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT);
+        below.topMargin = dp(245); // keeps content clear of the star
+        root.addView(scroll, below);
         setContentView(root);
         requestPermissions(new String[] {Manifest.permission.RECORD_AUDIO, Manifest.permission.CALL_PHONE,
                 Manifest.permission.READ_CONTACTS, Manifest.permission.READ_CALENDAR, "android.permission.POST_NOTIFICATIONS"}, 1);
@@ -94,6 +109,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        selectLanguage(); // it may have been changed by voice
         if (granted(Manifest.permission.RECORD_AUDIO)) start();
         main.post(refresh);
     }
@@ -104,16 +120,17 @@ public class MainActivity extends Activity {
         super.onPause();
     }
 
+    private void selectLanguage() {
+        String saved = getSharedPreferences("nova", MODE_PRIVATE).getString("lang", "en-IN");
+        language.setSelection(Math.max(0, java.util.Arrays.asList(TAGS).indexOf(saved)));
+    }
+
     private boolean granted(String permission) {
         return checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED;
     }
 
-    private static String check(String label, boolean ok) {
-        return (ok ? "✅ " : "❌ ") + label + "\n";
-    }
-
     private Intent service() {
-        return new Intent(this, NovaService.class).putExtra("lang", TAGS[language.getSelectedItemPosition()]);
+        return new Intent(this, NovaService.class);
     }
 
     private void start() {
@@ -121,7 +138,6 @@ public class MainActivity extends Activity {
             requestPermissions(new String[] {Manifest.permission.RECORD_AUDIO}, 1);
             return;
         }
-        getPreferences(MODE_PRIVATE).edit().putInt("language", language.getSelectedItemPosition()).apply();
         startForegroundService(service());
     }
 
@@ -172,7 +188,7 @@ public class MainActivity extends Activity {
         return box;
     }
 
-    private void button(LinearLayout parent, String label, Runnable action) {
+    private Button button(LinearLayout parent, String label, Runnable action) {
         Button b = new Button(this);
         b.setText(label);
         b.setAllCaps(false);
@@ -180,5 +196,6 @@ public class MainActivity extends Activity {
         b.setBackground(shape(0xFF1B6C9E, 0xFF5B2DB5));
         b.setOnClickListener(v -> action.run());
         add(parent, b);
+        return b;
     }
 }

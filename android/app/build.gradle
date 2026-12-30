@@ -2,7 +2,7 @@ plugins { id "com.android.application" }
 android {
     namespace "app.nova"
     compileSdk 34
-    defaultConfig { applicationId "app.nova.assistant"; minSdk 26; targetSdk 34; versionCode 7; versionName "0.7" }
+    defaultConfig { applicationId "app.nova.assistant"; minSdk 26; targetSdk 34; versionCode 9; versionName "0.9" }
     compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
 }
 dependencies {
