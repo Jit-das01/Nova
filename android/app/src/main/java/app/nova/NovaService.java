@@ -51,6 +51,7 @@ public class NovaService extends Service {
     private SpeakerModel speaker;
     private VoiceMatch voice;
     private boolean enrolling;
+    private boolean offline;        // use the on-device recogniser if Google speech fails
     private boolean followUp;       // awake: no wake word needed
     private String[] draft;        // message waiting for its words: {kind, name}
 
@@ -169,14 +170,31 @@ public class NovaService extends Service {
     }
 
     private void listenForCommand() {
-        recognizer = SpeechRecognizer.createSpeechRecognizer(this);
-        recognizer.setRecognitionListener(new RecognitionListener() {
+        if (offline || !SpeechRecognizer.isRecognitionAvailable(this)) { listenOffline(); return; }
+        note("Listening...");
+        final SpeechRecognizer current = SpeechRecognizer.createSpeechRecognizer(this);
+        recognizer = current;
+        current.setRecognitionListener(new RecognitionListener() {
             @Override public void onResults(Bundle results) {
+                if (current != recognizer) return;
                 ArrayList<String> words = results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
-                if (words == null || words.isEmpty()) { pending = null; waitForWakeWord(); }
+                if (words == null || words.isEmpty()) { note("Heard nothing"); waitForWakeWord(); }
                 else handle(words.get(0));
             }
-            @Override public void onError(int code) { pending = null; draft = null; waitForWakeWord(); }
+            @Override public void onError(int code) {
+                if (current != recognizer) return;
+                if (code == SpeechRecognizer.ERROR_NO_MATCH || code == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
+                    note("I did not catch any words (code " + code + ")");
+                    pending = null;
+                    draft = null;
+                    waitForWakeWord();
+                } else {
+                    note("Google speech failed (code " + code + "). Using offline listening.");
+                    offline = true;
+                    stopListening();
+                    main.postDelayed(NovaService.this::listenOffline, 300);
+                }
+            }
             @Override public void onReadyForSpeech(Bundle b) { }
             @Override public void onBeginningOfSpeech() { }
             @Override public void onRmsChanged(float v) { }
@@ -185,9 +203,37 @@ public class NovaService extends Service {
             @Override public void onPartialResults(Bundle b) { }
             @Override public void onEvent(int type, Bundle b) { }
         });
-        recognizer.startListening(new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+        current.startListening(new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
                 .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                 .putExtra(RecognizerIntent.EXTRA_LANGUAGE, lang));
+    }
+
+    /** English-only backup that runs entirely on the phone. */
+    private void listenOffline() {
+        stopListening();
+        note("Listening offline...");
+        try {
+            wake = new Recognizer(model, 16000.0f);
+            wakeService = new SpeechService(wake, 16000.0f);
+            wakeService.startListening(new org.vosk.android.RecognitionListener() {
+                private boolean done;
+                @Override public void onPartialResult(String json) { }
+                @Override public void onResult(String json) {
+                    String words = "";
+                    try { words = new JSONObject(json).optString("text"); } catch (Exception ignored) { }
+                    if (done || words.isEmpty()) return;
+                    done = true;
+                    final String spoken = words;
+                    main.post(() -> { stopListening(); handle(spoken); });
+                }
+                @Override public void onFinalResult(String json) { }
+                @Override public void onError(Exception e) { main.post(NovaService.this::waitForWakeWord); }
+                @Override public void onTimeout() { if (!done) main.post(NovaService.this::waitForWakeWord); }
+            }, 8000);
+        } catch (Exception e) {
+            note("Microphone problem: " + e.getMessage());
+            main.postDelayed(this::waitForWakeWord, 1000);
+        }
     }
 
     private String greeting() {
@@ -197,6 +243,10 @@ public class NovaService extends Service {
 
     /** Shows what Nova heard and said, to make problems easy to see. */
     private void note(String text) {
+        android.content.SharedPreferences log = getSharedPreferences("log", MODE_PRIVATE);
+        String lines = new SimpleDateFormat("HH:mm:ss ", Locale.US).format(new Date()) + text + "\n" + log.getString("lines", "");
+        String[] parts = lines.split("\n");
+        log.edit().putString("lines", String.join("\n", java.util.Arrays.copyOf(parts, Math.min(parts.length, 8)))).apply();
         getSystemService(NotificationManager.class).notify(1, new Notification.Builder(this, "nova")
                 .setContentTitle("Nova").setContentText(text).setStyle(new Notification.BigTextStyle().bigText(text))
                 .setSmallIcon(android.R.drawable.ic_btn_speak_now).build());
@@ -374,13 +424,15 @@ public class NovaService extends Service {
     private void openApp(String name) {
         PackageManager pm = getPackageManager();
         Intent launchers = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
-        String wanted = name.toLowerCase(Locale.ROOT).replaceAll("^(the|my) | (app|application)$", "").replace(" ", "");
+        String wanted = name.toLowerCase(Locale.ROOT).replaceAll("^(the|my) | (for me|please|now)$", "").replaceAll(" (app|application)$", "").replace(" ", "");
         String best = null;
         for (ResolveInfo app : pm.queryIntentActivities(launchers, 0)) {
             String label = app.loadLabel(pm).toString().toLowerCase(Locale.ROOT).replace(" ", "");
             if (label.equals(wanted)) { best = app.activityInfo.packageName; break; }
             if (best == null && wanted.length() > 2 && label.contains(wanted)) best = app.activityInfo.packageName;
         }
+        if (wanted.equals("insta")) best = "com.instagram.android";
+        if (best != null && pm.getLaunchIntentForPackage(best) == null) best = null;
         if (best == null) reply("I could not find the app " + name);
         else open(pm.getLaunchIntentForPackage(best), "Opening " + name);
     }
