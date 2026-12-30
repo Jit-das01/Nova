@@ -31,6 +31,8 @@ import java.util.Date;
 import java.util.Locale;
 import org.vosk.Model;
 import org.vosk.Recognizer;
+import org.vosk.SpeakerModel;
+import org.json.JSONObject;
 import org.vosk.android.SpeechService;
 import org.vosk.android.StorageService;
 
@@ -46,6 +48,10 @@ public class NovaService extends Service {
     private Runnable pending;      // action waiting for "yes"
     private Runnable afterSpeech;  // what to do when Nova stops talking
     private boolean loading;
+    private SpeakerModel speaker;
+    private VoiceMatch voice;
+    private boolean enrolling;
+    private boolean followUp;       // awake: no wake word needed
     private String[] draft;        // message waiting for its words: {kind, name}
 
     @Override
@@ -68,29 +74,85 @@ public class NovaService extends Service {
                 @Override public void onError(String id) { main.post(NovaService.this::next); }
             });
         }
+        if (voice == null) voice = new VoiceMatch(this);
+        if (intent != null && intent.getBooleanExtra("enroll", false)) {
+            enrolling = true;
+            voice = new VoiceMatch(this);
+            if (model != null) say("Say Hello Nova five times, pausing after each.", this::waitForWakeWord);
+        }
         if (model == null && !loading) {
             loading = true;
             StorageService.unpack(this, "model-en-us", "model",
-                    loaded -> { model = loaded; waitForWakeWord(); },
+                    loaded -> {
+                        model = loaded;
+                        new Thread(() -> {
+                            try {
+                                SpeakerModel loadedSpeaker = new SpeakerModel(StorageService.sync(this, "model-spk", "spk"));
+                                main.post(() -> { speaker = loadedSpeaker; begin(); });
+                            } catch (Exception e) {
+                                main.post(this::begin);
+                            }
+                        }).start();
+                    },
                     error -> stopSelf());
         }
         return START_NOT_STICKY;
     }
 
+    private void begin() {
+        if (enrolling) say("Say Hello Nova five times, pausing after each.", this::waitForWakeWord);
+        else waitForWakeWord();
+    }
+
+    private void wakeUp() {
+        stopListening();
+        say(greeting(), this::listenForCommand);
+    }
+
+    /** Called with a finished "nova" phrase when learning or checking the owner's voice. */
+    private boolean checkVoice(String json) {
+        try {
+            JSONObject result = new JSONObject(json);
+            double[] sample = VoiceMatch.vector(result);
+            if (sample == null) { note("I could not judge the voice. Say Hello Nova clearly."); return false; }
+            if (enrolling) {
+                int left = voice.add(sample);
+                if (left > 0) { note("Got it. " + left + " more."); return false; }
+                enrolling = false;
+                main.post(() -> say("I have learned your voice.", this::waitForWakeWord));
+                return true;
+            }
+            double score = voice.score(sample);
+            note(String.format(Locale.US, "Voice match %.2f, needs %.2f", score, voice.limit()));
+            if (score < voice.limit()) return false;
+            main.post(this::wakeUp);
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
     private void waitForWakeWord() {
         stopListening();
+        followUp = false;
         try {
             wake = new Recognizer(model, 16000.0f, "[\"nova\", \"hey nova\", \"[unk]\"]");
+            if (speaker != null) wake.setSpeakerModel(speaker);
+            // Fail closed: once a voice is saved, only a matching voice can wake Nova.
+            final boolean needsVoice = enrolling || voice.enrolled();
             wakeService = new SpeechService(wake, 16000.0f);
             wakeService.startListening(new org.vosk.android.RecognitionListener() {
                 private boolean woke;
                 private void check(String json) {
                     if (woke || !json.contains("nova")) return;
                     woke = true;
-                    main.post(() -> { stopListening(); say("Yes?", NovaService.this::listenForCommand); });
+                    main.post(NovaService.this::wakeUp);
                 }
-                @Override public void onPartialResult(String json) { check(json); }
-                @Override public void onResult(String json) { check(json); }
+                @Override public void onPartialResult(String json) { if (!needsVoice) check(json); }
+                @Override public void onResult(String json) {
+                    if (!needsVoice) check(json);
+                    else if (!woke && json.contains("nova")) woke = checkVoice(json);
+                }
                 @Override public void onFinalResult(String json) { }
                 @Override public void onError(Exception e) { main.postDelayed(NovaService.this::waitForWakeWord, 2000); }
                 @Override public void onTimeout() { }
@@ -128,7 +190,20 @@ public class NovaService extends Service {
                 .putExtra(RecognizerIntent.EXTRA_LANGUAGE, lang));
     }
 
+    private String greeting() {
+        String name = getSharedPreferences("nova", MODE_PRIVATE).getString("name", "").trim();
+        return name.isEmpty() || Math.random() < 0.6 ? "Hello sir" : "Hello " + name;
+    }
+
+    /** Shows what Nova heard and said, to make problems easy to see. */
+    private void note(String text) {
+        getSystemService(NotificationManager.class).notify(1, new Notification.Builder(this, "nova")
+                .setContentTitle("Nova").setContentText(text).setStyle(new Notification.BigTextStyle().bigText(text))
+                .setSmallIcon(android.R.drawable.ic_btn_speak_now).build());
+    }
+
     private void say(String text, Runnable then) {
+        note(text);
         stopListening();
         afterSpeech = then;
         tts.setLanguage(Locale.forLanguageTag(lang));
@@ -142,7 +217,8 @@ public class NovaService extends Service {
     }
 
     private void reply(String text) {
-        say(text, this::waitForWakeWord);
+        followUp = true;
+        say(text, this::listenForCommand);
     }
 
     private void confirm(String question, Runnable action) {
@@ -158,6 +234,12 @@ public class NovaService extends Service {
             else reply("Cancelled");
             return;
         }
+        if (spoken.toLowerCase(Locale.ROOT).matches("(stop|stop listening|go to sleep|bye|goodbye|thank you|thanks)( nova)?")) {
+            draft = null;
+            say("Okay", this::waitForWakeWord);
+            return;
+        }
+        note("Heard: " + spoken);
         String[] c;
         if (draft != null) {
             c = new String[] {draft[0], draft[1], spoken};
@@ -233,6 +315,17 @@ public class NovaService extends Service {
                 case "search":
                     open(new Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=" + Uri.encode(c[1]))), "Searching");
                     break;
+                case "share": {
+                    String app = c[1].equals("instagram") ? "com.instagram.android" : c[1].equals("snapchat") ? "com.snapchat.android"
+                            : c[1].equals("telegram") ? "org.telegram.messenger" : c[1].equals("facebook") ? "com.facebook.katana"
+                            : c[1].equals("linkedin") ? "com.linkedin.android" : c[1].equals("twitter") ? "com.twitter.android" : "com.whatsapp";
+                    open(new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, c[2]).setPackage(app),
+                            "Choose who to send it to");
+                    break;
+                }
+                case "compose":
+                    askAi("Write a short email " + c[1] + ". Give only the email body.", true);
+                    break;
                 case "alarm":
                     open(new Intent(AlarmClock.ACTION_SET_ALARM).putExtra(AlarmClock.EXTRA_HOUR, Integer.parseInt(c[1]))
                             .putExtra(AlarmClock.EXTRA_MINUTES, Integer.parseInt(c[2])).putExtra(AlarmClock.EXTRA_SKIP_UI, true), "Setting your alarm");
@@ -243,7 +336,11 @@ public class NovaService extends Service {
                     break;
                 case "calendar": reply(today()); break;
                 case "open": openApp(c[1]); break;
-                default: reply("I don't know that command yet");
+                default:
+                    // After a follow-up, only answer things that sound like a request.
+                    if (!followUp || c[1].matches("(what|who|why|how|where|when|which|tell|explain|write|give|is|can|ask) .*"))
+                        askAi(c[1], false);
+                    else waitForWakeWord();
             }
         } catch (Exception e) {
             reply("I could not do that. Please check my permissions.");
@@ -256,10 +353,28 @@ public class NovaService extends Service {
         reply(message);
     }
 
+    private void askAi(String prompt, boolean asEmail) {
+        String key = getSharedPreferences("nova", MODE_PRIVATE).getString("key", "").trim();
+        if (key.isEmpty()) { reply("Add your AI key in the Nova app first"); return; }
+        stopListening();
+        new Thread(() -> {
+            try {
+                String answer = Ai.ask(key, asEmail ? prompt : "Answer in under 60 words for speech. " + prompt);
+                main.post(() -> {
+                    if (asEmail) open(new Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:")).putExtra(Intent.EXTRA_TEXT, answer),
+                            "Your email is drafted. Check it and press send.");
+                    else reply(answer);
+                });
+            } catch (Exception e) {
+                main.post(() -> reply("I could not reach the AI. Check the internet and your key."));
+            }
+        }).start();
+    }
+
     private void openApp(String name) {
         PackageManager pm = getPackageManager();
         Intent launchers = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
-        String wanted = name.toLowerCase(Locale.ROOT).replace(" ", "");
+        String wanted = name.toLowerCase(Locale.ROOT).replaceAll("^(the|my) | (app|application)$", "").replace(" ", "");
         String best = null;
         for (ResolveInfo app : pm.queryIntentActivities(launchers, 0)) {
             String label = app.loadLabel(pm).toString().toLowerCase(Locale.ROOT).replace(" ", "");

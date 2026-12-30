@@ -69,6 +69,8 @@ def execute(command):
     command = re.sub(r"^(?:(?:hello|hey|hi|ok|okay)[,!. ]+)?nova\b[,!. ]*", "", command.strip(), flags=re.I)
     if not command:
         return "Yes, I am listening"
+    if m := re.fullmatch(r"show (?:me )?(?:a |the )?(car|cube|globe|nova)[.!]?", command, re.I):
+        return f"Showing the {m.group(1).lower()} hologram"
     if reply := phone.handle(command):
         return reply
     if reply := basics.handle(command):

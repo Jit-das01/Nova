@@ -19,6 +19,9 @@ final class Commands {
             return r("whatsapp", m.group(1), m.group(2) == null ? "" : m.group(2));
         if ((m = match("(?:send (?:a )?message to|message|text|sms) (.+?)", s)) != null && !s.matches(".* (saying|that) .*"))
             return r("sms", m.group(1), "");
+        if ((m = match("(?:write|type|post) (.+) (?:on|in) (instagram|snapchat|telegram|facebook|linkedin|twitter|whatsapp)", s)) != null)
+            return r("share", m.group(2), m.group(1));
+        if ((m = match("(?:write|draft) (?:an? )?(?:e-?mail|mail) (.+)", s)) != null) return r("compose", m.group(1), "");
         if ((m = match("(?:call|phone) (.+)", s)) != null) return r("call", m.group(1), "");
         if ((m = match("(?:send (?:a )?)?(?:message|text|sms)(?: to)? (.+?) (?:saying|that) (.+)", s)) != null) return r("sms", m.group(1), m.group(2));
         if ((m = match("(?:send (?:an? )?)?(?:e-?mail|mail)(?: to)? (.+?) (?:saying|that) (.+)", s)) != null) return r("mail", m.group(1), m.group(2));

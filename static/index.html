@@ -59,8 +59,45 @@ function drawOrb(t) {
   }
 }
 
+let shape = 'nova';
+const lines = {cube: [], car: [], globe: []};
+const add = (name, pts) => lines[name].push(pts);
+for (const a of [-1, 1]) for (const b of [-1, 1]) {
+  add('cube', [[-1,a,b],[1,a,b]]); add('cube', [[a,-1,b],[a,1,b]]); add('cube', [[a,b,-1],[a,b,1]]);
+}
+const body = [[-1.5,.3],[-1.5,-.05],[-.9,-.15],[-.5,-.6],[.5,-.6],[.95,-.15],[1.5,0],[1.5,.3],[-1.5,.3]];
+for (const z of [-.6, .6]) {
+  add('car', body.map(([x,y]) => [x,y,z]));
+  for (const cx of [-.95, .95]) add('car', Array.from({length: 17}, (_, i) => [cx + .32 * Math.cos(i * Math.PI / 8), .32 + .32 * Math.sin(i * Math.PI / 8), z]));
+}
+for (const [x,y] of body) add('car', [[x,y,-.6],[x,y,.6]]);
+const ring = f => Array.from({length: 33}, (_, i) => f(i * Math.PI / 16));
+for (let k = 0; k < 6; k++) add('globe', ring(a => [Math.cos(a)*Math.cos(k*Math.PI/6), Math.sin(a), Math.cos(a)*Math.sin(k*Math.PI/6)]));
+for (const y of [-.6,0,.6]) add('globe', ring(a => [Math.sqrt(1-y*y)*Math.cos(a), y, Math.sqrt(1-y*y)*Math.sin(a)]));
+
+function drawShape(t) {
+  o.clearRect(0, 0, 400, 400);
+  const spin = t / 1500;
+  o.strokeStyle = '#ffb347'; o.lineWidth = 2; o.shadowColor = '#ff9d2e'; o.shadowBlur = 8;
+  for (const line of lines[shape]) {
+    o.beginPath();
+    for (const [x, y, z] of line) {
+      const rx = x * Math.cos(spin) - z * Math.sin(spin), rz = x * Math.sin(spin) + z * Math.cos(spin);
+      const s = 1 + rz * .12;
+      o.lineTo(200 + rx * 110 * s, 200 + (y + rz * .25) * 110 * s);
+    }
+    o.stroke();
+  }
+  o.shadowBlur = 0;
+}
+
+function pick(text) {
+  const m = text.toLowerCase().match(/\bshow (?:me )?(?:a |the )?(car|cube|globe|nova)\b/);
+  if (m) shape = m[1];
+}
+
 function frame(t) {
-  drawOrb(t);
+  shape === 'nova' ? drawOrb(t) : drawShape(t);
   ctx.clearRect(0, 0, 900, 900);
   if (pyramid) {            // four views for a clear plastic pyramid
     for (let i = 0; i < 4; i++) {
@@ -78,7 +115,7 @@ const seen = new Set();
 let demo = false;
 function show(e) {
   if (seen.has(e.id)) return;
-  seen.add(e.id); energy = 1;
+  seen.add(e.id); energy = 1; pick(e.you);
   const p = document.createElement('p');
   p.textContent = `You: ${e.you}\nNova: ${e.nova}`;
   log.append(p); log.scrollTop = log.scrollHeight;
